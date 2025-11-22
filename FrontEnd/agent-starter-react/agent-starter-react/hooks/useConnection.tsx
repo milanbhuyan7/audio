@@ -1,13 +1,20 @@
 'use client';
 
-import { createContext, useContext, useMemo, useState } from 'react';
+import { createContext, useContext, useMemo, useRef, useState } from 'react';
 import { TokenSource } from 'livekit-client';
 import { SessionProvider, useSession } from '@livekit/components-react';
 import type { AppConfig } from '@/app-config';
 
+export interface AgentConfig {
+  instructions?: string;
+  llm_model?: string;
+  language?: string;
+  voice?: string;
+}
+
 interface ConnectionContextType {
   isConnectionActive: boolean;
-  connect: (startSession?: boolean) => void;
+  connect: (agentConfig?: AgentConfig) => void;
   startDisconnectTransition: () => void;
   onDisconnectTransitionComplete: () => void;
 }
@@ -34,11 +41,15 @@ interface ConnectionProviderProps {
 
 export function ConnectionProvider({ appConfig, children }: ConnectionProviderProps) {
   const [isConnectionActive, setIsConnectionActive] = useState(false);
+  // Use ref to store config so it's available immediately when token is fetched
+  const agentConfigRef = useRef<AgentConfig | undefined>();
 
   const tokenSource = useMemo(() => {
     if (typeof process.env.NEXT_PUBLIC_CONN_DETAILS_ENDPOINT === 'string') {
       return TokenSource.custom(async () => {
         const url = new URL(process.env.NEXT_PUBLIC_CONN_DETAILS_ENDPOINT!, window.location.origin);
+
+        console.log('Fetching connection details with config:', agentConfigRef.current);
 
         try {
           const res = await fetch(url.toString(), {
@@ -53,6 +64,7 @@ export function ConnectionProvider({ appConfig, children }: ConnectionProviderPr
                     agents: [{ agent_name: appConfig.agentName }],
                   }
                 : undefined,
+              agent_config: agentConfigRef.current,
             }),
           });
           return await res.json();
@@ -63,7 +75,32 @@ export function ConnectionProvider({ appConfig, children }: ConnectionProviderPr
       });
     }
 
-    return TokenSource.endpoint('/api/connection-details');
+    return TokenSource.custom(async () => {
+      const url = new URL('/api/connection-details', window.location.origin);
+
+      console.log('Fetching connection details with config:', agentConfigRef.current);
+
+      try {
+        const res = await fetch(url.toString(), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            room_config: appConfig.agentName
+              ? {
+                  agents: [{ agent_name: appConfig.agentName }],
+                }
+              : undefined,
+            agent_config: agentConfigRef.current,
+          }),
+        });
+        return await res.json();
+      } catch (error) {
+        console.error('Error fetching connection details:', error);
+        throw new Error('Error fetching connection details!');
+      }
+    });
   }, [appConfig]);
 
   const session = useSession(
@@ -76,7 +113,10 @@ export function ConnectionProvider({ appConfig, children }: ConnectionProviderPr
   const value = useMemo(() => {
     return {
       isConnectionActive,
-      connect: () => {
+      connect: (agentConfig?: AgentConfig) => {
+        console.log('Connect called with config:', agentConfig);
+        // Store config in ref so it's immediately available
+        agentConfigRef.current = agentConfig;
         setIsConnectionActive(true);
         startSession();
       },

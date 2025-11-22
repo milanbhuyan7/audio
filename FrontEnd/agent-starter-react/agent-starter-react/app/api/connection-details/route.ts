@@ -32,6 +32,9 @@ export async function POST(req: Request) {
     // Parse agent configuration from request body
     const body = await req.json();
     const agentName: string = body?.room_config?.agents?.[0]?.agent_name;
+    const agentConfig = body?.agent_config || {};
+
+    console.log('API Route - Received agent config:', JSON.stringify(agentConfig, null, 2));
 
     // Generate participant token
     const participantName = 'user';
@@ -41,7 +44,8 @@ export async function POST(req: Request) {
     const participantToken = await createParticipantToken(
       { identity: participantIdentity, name: participantName },
       roomName,
-      agentName
+      agentName,
+      agentConfig
     );
 
     // Return connection details
@@ -66,11 +70,18 @@ export async function POST(req: Request) {
 function createParticipantToken(
   userInfo: AccessTokenOptions,
   roomName: string,
-  agentName?: string
+  agentName?: string,
+  agentConfig?: any
 ): Promise<string> {
+  // Add agent config to participant metadata so it can be read by the agent
+  const participantMetadata = agentConfig && Object.keys(agentConfig).length > 0
+    ? JSON.stringify(agentConfig)
+    : undefined;
+
   const at = new AccessToken(API_KEY, API_SECRET, {
     ...userInfo,
     ttl: '15m',
+    metadata: participantMetadata,
   });
   const grant: VideoGrant = {
     room: roomName,
@@ -81,11 +92,41 @@ function createParticipantToken(
   };
   at.addGrant(grant);
 
-  if (agentName) {
-    at.roomConfig = new RoomConfiguration({
-      agents: [{ agentName }],
-    });
+  // Set agent attributes with configuration
+  const agentAttributes: any = {};
+  if (agentConfig.instructions) {
+    agentAttributes.agent_instructions = agentConfig.instructions;
   }
+  if (agentConfig.voice) {
+    agentAttributes.agent_voice = agentConfig.voice;
+  }
+  if (agentConfig.language) {
+    agentAttributes.agent_language = agentConfig.language;
+  }
+  if (agentConfig.llm_model) {
+    agentAttributes.agent_llm_model = agentConfig.llm_model;
+  }
+
+  console.log('API Route - Setting agent attributes:', JSON.stringify(agentAttributes, null, 2));
+
+  const agentMetadata = Object.keys(agentAttributes).length > 0 ? JSON.stringify(agentAttributes) : undefined;
+  console.log('API Route - Agent metadata JSON string:', agentMetadata);
+
+  // Always set room configuration with metadata, even if no specific agent name
+  const roomConfigOptions: any = {
+    metadata: agentMetadata,
+  };
+
+  // If agentName is specified, add agent dispatch configuration
+  if (agentName) {
+    roomConfigOptions.agents = [{
+      agentName,
+      metadata: agentMetadata,
+    }];
+  }
+
+  at.roomConfig = new RoomConfiguration(roomConfigOptions);
+  console.log('API Route - RoomConfiguration set');
 
   return at.toJwt();
 }

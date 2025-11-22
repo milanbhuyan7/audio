@@ -4,7 +4,7 @@ import { useCallback } from 'react';
 import { AnimatePresence, type AnimationDefinition, motion } from 'motion/react';
 import type { AppConfig } from '@/app-config';
 import { SessionView } from '@/components/app/session-view';
-import { WelcomeView } from '@/components/app/welcome-view';
+import { WelcomeView, type AgentConfig } from '@/components/app/welcome-view';
 import { useConnection } from '@/hooks/useConnection';
 
 const MotionWelcomeView = motion.create(WelcomeView);
@@ -45,6 +45,13 @@ export function ViewController({ appConfig }: ViewControllerProps) {
     [onDisconnectTransitionComplete]
   );
 
+  const handleStartCall = useCallback(
+    (agentConfig: AgentConfig) => {
+      connect(agentConfig);
+    },
+    [connect]
+  );
+
   return (
     <AnimatePresence mode="wait">
       {/* Welcome view */}
@@ -53,7 +60,7 @@ export function ViewController({ appConfig }: ViewControllerProps) {
           key="welcome"
           {...VIEW_MOTION_PROPS}
           startButtonText={appConfig.startButtonText}
-          onStartCall={connect}
+          onStartCall={handleStartCall}
         />
       )}
       {/* Session view */}

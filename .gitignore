@@ -86,7 +86,7 @@ logs/
 *.pid
 *.seed
 
-# Temporary files
+# Temporary file
 *.tmp
 *.temp
 tmp/

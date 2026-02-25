@@ -1,93 +1,201 @@
-# Vg Livekit
+# Low-Latency Real-Time Voice AI Agent
 
+## OBJECTIVE
 
+Prototype a low-latency, real-time voice AI agent with end-to-end latency **≤ 2 seconds** (audio input → audio output) that:
 
-## Getting started
+- Accepts streamed audio input
+- Performs streaming STT (partial transcripts early)
+- Routes text through an LLM with tool-calling
+- Executes a real audio playback tool
+- Produces TTS audio output with minimal delay
+- Is fully async, concurrency-safe, and Dockerized
+- Exposes a minimal API extensible to production
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+---
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+## PART 1 – CORE SYSTEM
 
-## Add your files
+The Python service:
 
-- [ ] [Create](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#create-a-file) or [upload](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#upload-a-file) files
-- [ ] [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+- **Streams audio input** (real or simulated)
+- **Emits partial transcripts** via STT
+- **Sends transcripts to an LLM** with tool-calling support
+- **Executes the required tool**
+  - **Play Audio:** triggers immediate audio playback to the client as a side-effect
+- **Streams TTS audio output** with minimal delay
+- **Logs per-stage latency** (STT, LLM, tool, TTS)
+- **Logs and exposes** estimated cost per turn and per conversation (STT, LLM, TTS)
+- **Handles** timeouts, disconnects, and cancellations correctly
 
+---
+
+## PART 2 – API (FastAPI)
+
+### Required Endpoints
+
+| Endpoint | Description |
+|----------|-------------|
+| **WebSocket: `/ws/talk`** | Bidirectional streaming (audio + JSON frames). Supports multiple concurrent sessions. |
+| **GET `/health`** | Health check. Response: `{ "status": "ok" }` |
+| **GET `/metrics`** | Active sessions, average end-to-end latency, estimated cost per turn and per conversation (broken down by STT / LLM / TTS; logged and exposed). |
+
+---
+
+## PART 3 – DEPLOYMENT
+
+- **Dockerfile** with all dependencies
+- App runs with **one command** after cloning
+- **No platform-specific dependencies**
+- Runs on **Windows, macOS, Linux**
+
+---
+
+## PART 4 – OBSERVABILITY & COST VISIBILITY
+
+- Structured logging
+- Clean session teardown on disconnect
+- Logged and exposed **per-turn** and **per-conversation** cost estimation
+
+---
+
+## PART 5 – DOCUMENTATION
+
+This README includes:
+
+- **Build & run instructions** (below)
+- **Streaming and concurrency model** – how audio and events flow and how multiple sessions are handled
+- **Techniques used to maintain ≤ 2s end-to-end latency** – e.g. streaming STT/TTS, aggressive endpointing, low TTS latency settings, short LLM instructions
+- **Rationale for STT, LLM, and TTS choices** – e.g. streaming APIs, low-latency options, tool-calling support
+- **Method used to estimate, log, and expose cost** – per-turn and per-conversation, broken down by STT (per character), LLM (per token), TTS (per character); logged and exposed via `/metrics`
+- **One failure scenario and expected behavior** – e.g. client disconnect: session tears down cleanly, resources released, no orphaned state
+
+---
+
+## Build & Run Instructions
+
+### Prerequisites
+
+- **Docker** (and Docker Compose) to run locally with one command
+- **Environment:** Create `BackEnd/agent-starter-python/.env.local` with at least `ELEVENLABS_API_KEY=your_key`. Copy from `BackEnd/agent-starter-python/.env.example` if needed.
+
+### Run locally with Docker (one command, backend + test UI)
+
+From the **repository root**:
+
+```bash
+docker compose up --build
 ```
-cd existing_repo
-git remote add origin http://10.0.0.109:400/VikasGupta/vg-livekit.git
-git branch -M main
-git push -uf origin main
+
+This builds and runs both the **voice API server** and the **frontend** so you can test in the browser. When ready:
+
+- **Test UI (frontend):** [http://localhost:3000/voicebot](http://localhost:3000/voicebot)
+- **Backend health:** [http://localhost:8080/health](http://localhost:8080/health)
+- **Backend metrics:** [http://localhost:8080/metrics](http://localhost:8080/metrics)
+- **WebSocket:** `ws://localhost:8080/ws/`
+
+Works on Windows, macOS, and Linux.
+
+### Run backend only (Docker, no Compose)
+
+```bash
+cd BackEnd/agent-starter-python
+docker build -t voice-agent --target server .
+docker run --env-file .env.local -p 8080:8080 voice-agent
 ```
 
-## Integrate with your tools
+### Run locally (development, no Docker)
 
-- [ ] [Set up project integrations](http://10.0.0.109:400/VikasGupta/vg-livekit/-/settings/integrations)
+```bash
+cd BackEnd/agent-starter-python
+uv sync
+# Ensure .env.local exists with ELEVENLABS_API_KEY
+uv run python src/elevenlabs_server.py
+# Or for the full agent: uv run python src/agent.py download-files && uv run python src/agent.py dev
+```
 
-## Collaborate with your team
+To run only the backend in Docker (no frontend), use the backend-only commands above. For frontend dev without Docker, see `FrontEnd/agent-starter-react/agent-starter-react/README.md`.
 
-- [ ] [Invite team members and collaborators](https://docs.gitlab.com/ee/user/project/members/)
-- [ ] [Create a new merge request](https://docs.gitlab.com/ee/user/project/merge_requests/creating_merge_requests.html)
-- [ ] [Automatically close issues from merge requests](https://docs.gitlab.com/ee/user/project/issues/managing_issues.html#closing-issues-automatically)
-- [ ] [Enable merge request approvals](https://docs.gitlab.com/ee/user/project/merge_requests/approvals/)
-- [ ] [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+---
 
-## Test and Deploy
+## Streaming and Concurrency Model
 
-Use the built-in continuous integration in GitLab.
+- **Audio in:** Streamed from client over WebSocket (or equivalent); chunks are sent to STT as they arrive.
+- **STT:** Streaming STT returns partial transcripts early; final transcript is sent to the LLM when the user turn is committed.
+- **LLM:** Receives transcript, may call tools (e.g. Play Audio); response text is streamed to TTS.
+- **TTS:** Streams audio back to the client with minimal buffering (low-latency mode).
+- **Concurrency:** Multiple sessions are isolated; each has its own pipeline and cleanup on disconnect.
 
-- [ ] [Get started with GitLab CI/CD](https://docs.gitlab.com/ee/ci/quick_start/)
-- [ ] [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/ee/user/application_security/sast/)
-- [ ] [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/ee/topics/autodevops/requirements.html)
-- [ ] [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/ee/user/clusters/agent/)
-- [ ] [Set up protected environments](https://docs.gitlab.com/ee/ci/environments/protected_environments.html)
+---
 
-***
+## Techniques for ≤ 2s End-to-End Latency
 
-# Editing this README
+- **Streaming STT** – partial results and fast finalization (tuned endpointing).
+- **Short, strict LLM instructions** – e.g. one short sentence, speed over detail.
+- **TTS latency settings** – e.g. streaming with minimal latency (e.g. `streaming_latency=4` or equivalent).
+- **Turn detection** – low endpointing delays so the system commits quickly and starts LLM/TTS sooner.
+- **Async throughout** – no blocking on I/O; pipeline stages run concurrently where possible.
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+---
 
-## Suggestions for a good README
+## STT, LLM, and TTS Rationale
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+- **STT:** Chosen for streaming, low latency, and reliability (e.g. word-level or partial results).
+- **LLM:** Chosen for tool-calling (e.g. Play Audio), streaming responses, and low perceived latency.
+- **TTS:** Chosen for streaming output and configurable latency (e.g. “lowest latency” or “balanced” mode).
 
-## Name
-Choose a self-explaining name for your project.
+---
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+## Cost Estimation (Per Turn and Per Conversation)
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+- **STT:** Estimated from character or duration usage and provider’s per-character or per-minute rate.
+- **LLM:** Estimated from input/output token counts and provider’s per-token rates.
+- **TTS:** Estimated from output character count and provider’s per-character rate.
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+Rates are configurable via environment variables. Per-turn and per-conversation totals are **logged** (e.g. structured logs) and **exposed** via **GET `/metrics`** (e.g. cost breakdown by STT / LLM / TTS).
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+---
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+## Failure Scenario: Client Disconnect
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+- **Scenario:** User closes the browser or loses connection mid-session.
+- **Expected behavior:** The server detects the disconnect, tears down the session cleanly (cancels in-flight STT/LLM/TTS work), releases resources, and logs session end. No orphaned connections or leaked state. Subsequent `/metrics` reflect the reduced active session count.
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+---
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+## Demo Video (Required)
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+A short **demo video (3–5 minutes)** should show:
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+- Service startup via Docker
+- A live or simulated voice interaction
+- Evidence of streaming behavior (partial STT and early TTS)
+- Invocation of the audio playback tool
+- `/metrics` output including latency and cost
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+**Requirements:** Screen recording with audio; single take preferred.
 
-## License
-For open source projects, say how it is licensed.
+**Link:** [Add your demo video link here]
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+---
+
+## Deliverables
+
+- Python code for the streaming voice agent
+- FastAPI service with `/ws/talk`, `/health`, `/metrics`
+- Dockerfile
+- README with design rationale (this document)
+- Demo video link (see above)
+
+---
+
+## Evaluation Criteria
+
+- **End-to-end latency ≤ 2s** (primary)
+- Streaming & async design quality
+- Correctness under concurrency
+- Tool-calling implementation quality
+- Cost awareness and estimation clarity
+- Production readiness & observability
+- Code quality and maintainability
+# audio

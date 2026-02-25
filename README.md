@@ -175,7 +175,7 @@ A short **demo video (3–5 minutes)** should show:
 
 **Requirements:** Screen recording with audio; single take preferred.
 
-**Link:** [Add your demo video link here]
+**Link:** https://screenrec.com/share/yA79B0m5VX
 
 ---
 
